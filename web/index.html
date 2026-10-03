@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LexiCore — contract risk triage</title>
+
+<!--
+  LexiCore web client.
+
+  Talks to the FastAPI backend over HTTP. No build step, no framework -
+  open this file in a browser with the API running on port 8000.
+
+  Design: legal review is called "redlining" - a reviewer marks the margin
+  of a document with a pen. Risk appears as weighted margin rules rather
+  than badges. Risk colours are the only saturated elements on the page,
+  so a red rule means something. Contract text is set in a serif and the
+  interface in a sans, so the document reads differently from the tool.
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+
+<style>
+:root{
+  --paper:#F7F7F5; --panel:#F1F1EE; --ink:#16181D; --soft:#5A5F6B;
+  --rule:#DEDDD8;
+  --high:#A32E22; --med:#B3701A; --low:#7D8596; --none:#CFCEC8;
+  --sans:'IBM Plex Sans',system-ui,-apple-system,sans-serif;
+  --serif:'IBM Plex Serif',Georgia,serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--paper); color:var(--ink); font-family:var(--sans);
+  font-size:16px; line-height:1.5; -webkit-font-smoothing:antialiased;
+}
+.layout{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
+html{overflow-x:hidden}
+
+/* ── sidebar ───────────────────────────────────────────── */
+aside{
+  background:var(--panel); border-right:1px solid var(--rule);
+  padding:2rem 1.25rem; position:sticky; top:0; height:100vh;
+  overflow-y:auto;
+}
+aside h2{font-size:.8rem;font-weight:600;color:var(--soft);margin-bottom:1rem}
+.saved{
+  display:block;width:100%;text-align:left;background:none;border:none;
+  font:inherit;cursor:pointer;padding:.55rem .6rem;border-radius:2px;
+  color:var(--ink);
+}
+.saved:hover{background:#E6E6E0}
+.saved.on{background:#E6E6E0;box-shadow:inset 2px 0 0 var(--ink)}
+.saved .nm{display:block;font-size:.88rem;margin-bottom:.15rem;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.saved .mt{display:block;font-size:.74rem;color:var(--soft)}
+.saved .mt b{font-weight:600}
+.row{display:flex;align-items:flex-start;gap:.2rem;margin-bottom:.15rem}
+.del{background:none;border:none;color:#B5B4AE;cursor:pointer;
+  font-size:1rem;padding:.5rem .35rem;line-height:1}
+.del:hover{color:var(--high)}
+aside footer{margin-top:1.5rem;padding-top:1rem;
+  border-top:1px solid var(--rule);font-size:.74rem;color:var(--soft)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;
+  margin-right:.45rem;background:#8FA86B}
+.dot.off{background:var(--high)}
+
+/* ── main ──────────────────────────────────────────────── */
+main{padding:2.75rem 3rem 5rem;max-width:1060px;min-width:0}
+.masthead{border-bottom:1px solid var(--rule);padding-bottom:1.3rem;
+  margin-bottom:2.2rem}
+.masthead h1{font-size:2.15rem;font-weight:600;letter-spacing:-.02em}
+.masthead p{color:var(--soft);font-size:.95rem;margin-top:.2rem}
+
+h3{font-size:1.3rem;font-weight:600;letter-spacing:-.01em;
+  margin-bottom:.25rem}
+.lede{color:var(--soft);font-size:.88rem;margin-bottom:1.3rem;max-width:78ch}
+section{margin-bottom:3rem}
+hr{border:none;border-top:1px solid var(--rule);margin:2.5rem 0}
+
+/* ── dropzone ──────────────────────────────────────────── */
+.drop{
+  border:1px dashed #C9C8C1; border-radius:3px; padding:3rem 2rem;
+  text-align:center; cursor:pointer; background:#FBFBF9;
+  transition:border-color .15s, background .15s;
+}
+.drop:hover,.drop.over{border-color:var(--ink);background:#F3F3F0}
+.drop strong{display:block;font-size:1.05rem;font-weight:500;
+  margin-bottom:.3rem}
+.drop span{color:var(--soft);font-size:.86rem}
+
+/* ── risk spine ────────────────────────────────────────── */
+.spine{display:flex;gap:2px;height:48px;margin-bottom:.55rem}
+.spine i{flex:1;border-radius:1px;cursor:default;
+  transition:transform .12s ease}
+.spine i:hover{transform:scaleY(1.14)}
+.key{display:flex;gap:1.3rem;align-items:center;font-size:.76rem;
+  color:var(--soft);margin-bottom:2rem}
+.key u{display:inline-block;width:9px;height:9px;margin-right:.4rem;
+  text-decoration:none}
+.key .note{margin-left:auto}
+
+/* ── headline figures ──────────────────────────────────── */
+.figures{display:grid;grid-template-columns:1.9fr 1fr 1fr 1fr;
+  gap:2rem;align-items:end;min-width:0}
+.figures > div{min-width:0}
+.verdict{font-family:var(--serif);font-size:2.85rem;font-weight:500;
+  line-height:1;letter-spacing:-.01em}
+.fig{font-family:var(--serif);font-size:1.85rem;line-height:1}
+.cap{font-size:.79rem;color:var(--soft);margin-top:.35rem}
+
+/* ── annotated provisions ──────────────────────────────── */
+.annot{padding-left:1.15rem;margin-bottom:1.75rem}
+.annot .hd{font-size:.95rem;font-weight:600;margin-bottom:.35rem}
+.annot .hd span{font-weight:400;color:var(--soft)}
+.annot .q{font-family:var(--serif);font-size:1.02rem;line-height:1.62;
+  max-width:70ch;margin-bottom:.45rem}
+.annot .why{font-size:.81rem;color:var(--soft);max-width:76ch;
+  line-height:1.55}
+
+/* ── stat strip ────────────────────────────────────────── */
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+  gap:1.75rem}
+.strip div{border-top:1px solid var(--rule);padding-top:.7rem}
+.strip .n{font-family:var(--serif);font-size:1.5rem;line-height:1}
+.strip .l{font-size:.79rem;color:var(--soft);margin-top:.2rem}
+
+/* ── entities ──────────────────────────────────────────── */
+.ents{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+  gap:1.75rem}
+.ents > div{border-top:1px solid var(--rule);padding-top:.7rem}
+.ents .l{font-size:.79rem;color:var(--soft);margin-bottom:.45rem}
+.ents ul{list-style:none;font-family:var(--serif);font-size:.93rem;
+  line-height:1.55}
+
+/* ── filter + clause list ──────────────────────────────── */
+.filters{display:flex;gap:.45rem;margin-bottom:1rem;flex-wrap:wrap}
+.chip{border:1px solid var(--rule);background:transparent;border-radius:2px;
+  font:inherit;font-size:.8rem;padding:.3rem .7rem;cursor:pointer;
+  color:var(--soft)}
+.chip.on{border-color:var(--ink);color:var(--ink);background:#EDEDE9}
+
+details.clause{border-top:1px solid var(--rule)}
+details.clause:last-of-type{border-bottom:1px solid var(--rule)}
+details.clause summary{
+  padding:.85rem .2rem;cursor:pointer;list-style:none;
+  display:flex;align-items:baseline;gap:.75rem;font-size:.92rem;
+  flex-wrap:wrap;
+}
+details.clause summary::-webkit-details-marker{display:none}
+details.clause summary .bar{width:3px;height:1.05rem;flex:none;
+  border-radius:1px}
+details.clause summary .ix{color:var(--soft);font-size:.8rem;
+  min-width:4.5rem}
+details.clause summary .sc{margin-left:auto;color:var(--soft);
+  font-size:.8rem}
+details.clause .body{padding:0 0 1.4rem 1.15rem;margin-left:.1rem}
+details.clause .body .why{font-size:.81rem;color:var(--soft)}
+details.clause .body .txt{font-family:var(--serif);font-size:1rem;
+  line-height:1.65;max-width:72ch;margin:.75rem 0 .5rem}
+
+/* ── buttons ───────────────────────────────────────────── */
+.btn{border:1px solid var(--rule);background:transparent;border-radius:2px;
+  font:inherit;font-size:.86rem;padding:.6rem 1.1rem;cursor:pointer;
+  color:var(--ink);text-decoration:none;display:inline-block}
+.btn:hover{border-color:var(--ink);background:#EDEDE9}
+.btns{display:flex;gap:.6rem;flex-wrap:wrap}
+.link{background:none;border:none;font:inherit;font-size:.86rem;
+  color:var(--soft);cursor:pointer;text-decoration:underline;
+  text-underline-offset:3px}
+.link:hover{color:var(--ink)}
+
+/* ── states ────────────────────────────────────────────── */
+.msg{padding:1.1rem 1.25rem;border-left:3px solid var(--high);
+  background:#FBF6F5;font-size:.9rem;max-width:62ch}
+.msg code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:.85rem;background:#EFE8E6;padding:.15rem .4rem;border-radius:2px}
+.working{display:flex;align-items:center;gap:.8rem;color:var(--soft);
+  font-size:.92rem;padding:2.5rem 0}
+.pulse{width:9px;height:9px;border-radius:50%;background:var(--med);
+  animation:p 1.1s ease-in-out infinite}
+@keyframes p{0%,100%{opacity:.25}50%{opacity:1}}
+.hide{display:none}
+
+@media (max-width:820px){
+  .layout{grid-template-columns:1fr}
+  aside{position:static;height:auto;border-right:none;
+    border-bottom:1px solid var(--rule)}
+  main{padding:2rem 1.25rem 4rem}
+  .figures{grid-template-columns:1fr 1fr;gap:1.5rem}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+
+<body>
+<div class="layout">
+
+  <aside>
+    <h2>Saved</h2>
+    <div id="saved"></div>
+    <footer><span class="dot" id="dot"></span><span id="status">checking…</span></footer>
+  </aside>
+
+  <main>
+    <div class="masthead">
+      <h1>LexiCore</h1>
+      <p>Contract risk triage. Shows you which clauses to read first, and why.</p>
+    </div>
+
+    <!-- upload -->
+    <section id="upload">
+      <div class="drop" id="drop">
+        <strong>Drop a contract here</strong>
+        <span>or click to choose a PDF</span>
+      </div>
+      <input type="file" id="file" accept="application/pdf" class="hide">
+    </section>
+
+    <!-- working -->
+    <section id="working" class="hide">
+      <div class="working"><span class="pulse"></span><span id="workingmsg">Reading the contract…</span></div>
+    </section>
+
+    <!-- error -->
+    <section id="error" class="hide"><div class="msg" id="errormsg"></div></section>
+
+    <!-- results -->
+    <div id="results" class="hide">
+      <section>
+        <div style="display:flex;align-items:baseline;gap:1rem;margin-bottom:1.1rem">
+          <div id="filename" style="font-size:.9rem;color:var(--soft)"></div>
+          <button class="link" id="again" style="margin-left:auto">Analyse another</button>
+        </div>
+        <div class="spine" id="spine"></div>
+        <div class="key">
+          <div><u style="background:var(--high)"></u>High</div>
+          <div><u style="background:var(--med)"></u>Medium</div>
+          <div><u style="background:var(--low)"></u>Low</div>
+          <div><u style="background:var(--none)"></u>None</div>
+          <div class="note">Each mark is one clause, in the order it appears.</div>
+        </div>
+        <div class="figures">
+          <div>
+            <div class="verdict" id="verdict"></div>
+            <div class="cap" id="verdictcap"></div>
+          </div>
+          <div><div class="fig" id="nclauses"></div><div class="cap">clauses found</div></div>
+          <div><div class="fig" id="nflag"></div><div class="cap">need attention</div></div>
+          <div><div class="fig" id="secs"></div><div class="cap">to analyse</div></div>
+        </div>
+      </section>
+
+      <hr>
+
+      <section id="firstsec">
+        <h3>Read these first</h3>
+        <p class="lede">Ranked by how central each clause is to the contract and how much it exposes you.</p>
+        <div id="provisions"></div>
+      </section>
+
+      <section id="areasec">
+        <h3>What the risk is about</h3>
+        <div class="strip" id="areas"></div>
+      </section>
+
+      <section id="entsec">
+        <h3>Who, when, how much</h3>
+        <div class="ents" id="ents"></div>
+        <div style="margin-top:1.5rem"><details id="obsdetails" class="hide">
+          <summary class="btn" style="display:inline-block" id="obssummary"></summary>
+          <div id="obs" style="margin-top:1rem"></div>
+        </details></div>
+      </section>
+
+      <hr>
+
+      <section>
+        <h3>Every clause</h3>
+        <div class="filters" id="filters"></div>
+        <div id="clauses"></div>
+      </section>
+
+      <section>
+        <h3>Take it with you</h3>
+        <p class="lede">Download the analysis to share or keep.</p>
+        <div class="btns">
+          <button class="btn" id="dljson">Full analysis (JSON)</button>
+          <button class="btn" id="dlcsv">Clause list (CSV)</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+const API = "http://localhost:8000";
+const INK = {HIGH:"var(--high)", MEDIUM:"var(--med)",
+             LOW:"var(--low)", NONE:"var(--none)"};
+const WEIGHT = {HIGH:3, MEDIUM:3, LOW:2, NONE:1};
+
+let data = null;
+let active = new Set(["HIGH","MEDIUM","LOW"]);
+let openId = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// CUAD labels are title-cased, so acronyms need restoring (P40)
+const pretty = t => t.replace(/\bIp /g,"IP ").replace(/Rofr/g,"ROFR")
+                     .replace(/Rofo/g,"ROFO").replace(/Rofn/g,"ROFN");
+
+const show = (id, on) => $(id).classList.toggle("hide", !on);
+
+// ── backend status ────────────────────────────────────────
+async function health(){
+  try{
+    const r = await fetch(API + "/health");
+    const h = await r.json();
+    $("status").textContent = h.ner_available
+      ? "Backend connected" : "Connected, entity extraction off";
+    $("dot").classList.remove("off");
+    return true;
+  }catch{
+    $("status").textContent = "Backend offline";
+    $("dot").classList.add("off");
+    fail(`The analysis service isn't running. Start it with
+          <code>uvicorn api:app --port 8000</code> and reload this page.`);
+    return false;
+  }
+}
+
+function fail(html){
+  show("upload", false); show("working", false); show("results", false);
+  show("error", true);
+  $("errormsg").innerHTML = html;
+}
+
+// ── saved list ────────────────────────────────────────────
+async function loadSaved(){
+  let rows = [];
+  try{ rows = await (await fetch(API + "/contracts?limit=25")).json(); }
+  catch{ return; }
+
+  if(!rows.length){
+    $("saved").innerHTML =
+      "<p style='font-size:.78rem;color:var(--soft)'>Nothing analysed yet.</p>";
+    return;
+  }
+
+  $("saved").innerHTML = rows.map(r => `
+    <div class="row">
+      <button class="saved${openId === r.contract_id ? " on" : ""}"
+              data-open="${r.contract_id}">
+        <span class="nm">${esc(r.filename)}</span>
+        <span class="mt"><b style="color:${INK[r.overall_level]}">
+          ${r.overall_score}</b> of 100 &nbsp;·&nbsp; ${r.total_clauses} clauses</span>
+      </button>
+      <button class="del" data-del="${r.contract_id}" title="Delete">✕</button>
+    </div>`).join("");
+
+  $("saved").querySelectorAll("[data-open]").forEach(b =>
+    b.onclick = () => openSaved(+b.dataset.open));
+  $("saved").querySelectorAll("[data-del]").forEach(b =>
+    b.onclick = async () => {
+      await fetch(`${API}/contracts/${b.dataset.del}`, {method:"DELETE"});
+      if(openId === +b.dataset.del){ openId = null; reset(); }
+      loadSaved();
+    });
+}
+
+// ── analyse / open ────────────────────────────────────────
+async function analyse(file){
+  show("upload", false); show("error", false); show("results", false);
+  show("working", true);
+  $("workingmsg").textContent =
+    `Reading ${file.name}… larger contracts take up to a minute.`;
+
+  const form = new FormData();
+  form.append("file", file);
+
+  try{
+    const r = await fetch(API + "/analyze", {method:"POST", body:form});
+    if(r.status === 422){
+      const d = await r.json();
+      show("working", false);
+      return fail(esc(d.detail || "No clauses could be extracted."));
+    }
+    if(!r.ok){
+      show("working", false);
+      return fail(`Analysis failed (${r.status}).`);
+    }
+    data = await r.json();
+    openId = data.contract_id;
+    render();
+    loadSaved();
+  }catch(e){
+    show("working", false);
+    fail("Lost the connection to the analysis service.");
+  }
+}
+
+async function openSaved(id){
+  show("upload", false); show("error", false); show("results", false);
+  show("working", true);
+  $("workingmsg").textContent = "Opening saved analysis…";
+  try{
+    const r = await fetch(`${API}/contracts/${id}`);
+    if(!r.ok){ show("working", false); return fail("That analysis is gone."); }
+    data = await r.json();
+    openId = id;
+    render();
+    loadSaved();
+  }catch{ show("working", false); fail("Couldn't reach the service."); }
+}
+
+function reset(){
+  data = null;
+  show("results", false); show("error", false); show("working", false);
+  show("upload", true);
+  $("file").value = "";
+  loadSaved();
+}
+
+// ── render ────────────────────────────────────────────────
+function render(){
+  show("working", false); show("error", false); show("upload", false);
+  show("results", true);
+
+  const s = data.stats;
+  $("filename").innerHTML = `Showing <b>${esc(data.filename)}</b>`;
+
+  $("spine").innerHTML = data.clauses.map(c =>
+    `<i style="background:${INK[c.risk_level]}"
+        title="Clause ${c.clause_index + 1} — ${c.risk_level.toLowerCase()}"></i>`
+  ).join("");
+
+  $("verdict").textContent = s.overall_level.charAt(0)
+    + s.overall_level.slice(1).toLowerCase() + " risk";
+  $("verdict").style.color = INK[s.overall_level];
+  $("verdictcap").textContent =
+    `${s.overall_score} of 100, weighted by clause length`;
+  $("nclauses").textContent = s.total_clauses;
+  $("nflag").textContent = s.high + s.medium;
+  $("secs").textContent = data.analysis_time
+    ? Math.round(data.analysis_time) + "s" : "—";
+
+  renderProvisions();
+  renderAreas();
+  renderEntities();
+  renderFilters();
+  renderClauses();
+  window.scrollTo({top:0, behavior:"smooth"});
+}
+
+function renderProvisions(){
+  const ps = data.summary && data.summary.provisions || [];
+  show("firstsec", ps.length > 0);
+  $("provisions").innerHTML = ps.map(p => `
+    <div class="annot" style="border-left:${WEIGHT[p.risk_level]}px solid ${INK[p.risk_level]}">
+      <div class="hd">${esc(pretty(p.clause_type))}
+        <span>— ${p.risk_level.toLowerCase()}, scored ${p.risk_score} of 10</span></div>
+      <div class="q">${esc(p.quote)}</div>
+      ${p.reasons && p.reasons.length
+        ? `<div class="why">${esc(p.reasons.join("; "))}</div>` : ""}
+    </div>`).join("");
+}
+
+function renderAreas(){
+  const a = data.summary && data.summary.risk_areas || [];
+  show("areasec", a.length > 0);
+  $("areas").innerHTML = a.slice(0,5).map(x =>
+    `<div><div class="n">${x[1]}</div><div class="l">${esc(x[0].toLowerCase())}</div></div>`
+  ).join("");
+}
+
+function renderEntities(){
+  const e = data.entities || {};
+  const labels = {ORG:"Organisations", PERSON:"People", DATE:"Dates",
+                  MONEY:"Amounts", GPE:"Places"};
+  const present = Object.keys(labels).filter(k => e[k] && e[k].length);
+  const obs = e.OBLIGATIONS || [];
+
+  show("entsec", present.length > 0 || obs.length > 0);
+
+  $("ents").innerHTML = present.map(k => `
+    <div><div class="l">${labels[k]}</div>
+      <ul>${e[k].slice(0,6).map(i => `<li>${esc(i.text)}</li>`).join("")}</ul>
+    </div>`).join("");
+
+  show("obsdetails", obs.length > 0);
+  if(obs.length){
+    $("obssummary").textContent = `Obligations found (${obs.length})`;
+    $("obs").innerHTML = obs.map(o => `
+      <div style="margin-bottom:.9rem;max-width:76ch">
+        <div style="font-size:.76rem;color:var(--soft)">
+          ${esc(o.party || "unspecified party")}, clause ${o.clause_index + 1}</div>
+        <div style="font-family:var(--serif);font-size:.95rem;line-height:1.55">
+          ${esc(o.text)}</div>
+      </div>`).join("");
+  }
+}
+
+function renderFilters(){
+  $("filters").innerHTML = ["HIGH","MEDIUM","LOW","NONE"].map(l => {
+    const n = data.clauses.filter(c => c.risk_level === l).length;
+    return `<button class="chip${active.has(l) ? " on" : ""}" data-f="${l}">
+      ${l.charAt(0) + l.slice(1).toLowerCase()} ${n}</button>`;
+  }).join("");
+
+  $("filters").querySelectorAll("[data-f]").forEach(b =>
+    b.onclick = () => {
+      const l = b.dataset.f;
+      active.has(l) ? active.delete(l) : active.add(l);
+      renderFilters(); renderClauses();
+    });
+}
+
+function renderClauses(){
+  const vis = data.clauses.filter(c => active.has(c.risk_level));
+
+  if(!vis.length){
+    $("clauses").innerHTML =
+      "<p class='lede'>No clauses at the selected risk levels.</p>";
+    return;
+  }
+
+  $("clauses").innerHTML = vis.map(c => `
+    <details class="clause" ${c.risk_level === "HIGH" ? "open" : ""}>
+      <summary>
+        <span class="bar" style="background:${INK[c.risk_level]}"></span>
+        <span class="ix">Clause ${c.clause_index + 1}</span>
+        <span>${esc(pretty(c.clause_type))}</span>
+        <span class="sc">${c.risk_level.toLowerCase()} · ${c.risk_score}/10</span>
+      </summary>
+      <div class="body" style="border-left:${WEIGHT[c.risk_level]}px solid ${INK[c.risk_level]}">
+        ${c.reasons.map(r => `<div class="why">${esc(r)}</div>`).join("")}
+        <div class="txt">${esc(c.clause_text)}</div>
+        ${c.confidence && c.clause_type !== "General / Unclassified"
+          ? `<div class="why">Classifier confidence ${c.confidence.toFixed(2)}</div>`
+          : ""}
+      </div>
+    </details>`).join("");
+}
+
+// ── downloads ─────────────────────────────────────────────
+function download(name, text, type){
+  const url = URL.createObjectURL(new Blob([text], {type}));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}
+
+$("dljson").onclick = () => download(
+  data.filename.replace(/\.pdf$/i, "") + "_analysis.json",
+  JSON.stringify(data, null, 2), "application/json");
+
+$("dlcsv").onclick = () => {
+  const q = s => `"${String(s).replace(/"/g, '""')}"`;
+  const rows = [["clause","type","risk","score","reasons"].join(",")];
+  data.clauses.forEach(c => rows.push([
+    c.clause_index + 1, q(c.clause_type), c.risk_level, c.risk_score,
+    q(c.reasons.join("; "))].join(",")));
+  download(data.filename.replace(/\.pdf$/i, "") + "_clauses.csv",
+           rows.join("\n"), "text/csv");
+};
+
+// ── upload wiring ─────────────────────────────────────────
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+$("file").onchange = e => e.target.files[0] && analyse(e.target.files[0]);
+$("again").onclick = reset;
+
+["dragenter","dragover"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.add("over");
+}));
+["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.remove("over");
+}));
+drop.addEventListener("drop", e => {
+  const f = e.dataTransfer.files[0];
+  if(f && f.type === "application/pdf") analyse(f);
+  else fail("That doesn't look like a PDF.");
+});
+
+// ── start ─────────────────────────────────────────────────
+(async () => { if(await health()) loadSaved(); })();
+</script>
+</body>
+</html>

@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS contracts (
     overall_score   INTEGER NOT NULL DEFAULT 0,
     overall_level   TEXT    NOT NULL DEFAULT 'NONE',
     analysis_time   REAL,
-    content_hash    TEXT
+    content_hash    TEXT,
+    entities        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS clauses (
@@ -143,7 +144,8 @@ def find_by_hash(content_hash):
 
 # ── Save ────────────────────────────────────────────────────
 def save_analysis(filename, scored, stats, summary,
-                  raw_text=None, analysis_time=None, content_hash=None):
+                  raw_text=None, analysis_time=None, content_hash=None,
+                  entities=None):
     """
     Persists one complete analysis across all four tables.
     Returns the new contract_id.
@@ -159,11 +161,13 @@ def save_analysis(filename, scored, stats, summary,
         cur = conn.execute(
             """INSERT INTO contracts
                (filename, upload_date, raw_text, total_clauses,
-                overall_score, overall_level, analysis_time, content_hash)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                overall_score, overall_level, analysis_time, content_hash,
+                entities)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (filename, now, raw_text, stats["total_clauses"],
              stats["overall_score"], stats["overall_level"],
-             analysis_time, content_hash)
+             analysis_time, content_hash,
+             json.dumps(entities) if entities else None)
         )
         contract_id = cur.lastrowid
 
@@ -276,6 +280,7 @@ def load_analysis(contract_id):
         "scored": scored,
         "stats": stats,
         "summary": summary,
+        "entities": json.loads(contract["entities"] or "{}"),
     }
 
 
